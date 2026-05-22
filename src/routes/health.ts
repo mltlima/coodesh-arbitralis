@@ -1,9 +1,11 @@
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
+import { messageQueue, QueueStatus } from '../queue/queue.js';
 
 interface HealthResponse {
   status: string;
   timestamp: string;
   uptime: number;
+  queue: QueueStatus;
 }
 
 const healthRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
@@ -12,6 +14,7 @@ const healthRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
       status: 'ok',
       timestamp: new Date().toISOString(),
       uptime: process.uptime(),
+      queue: messageQueue.getStatus(),
     });
   });
 };

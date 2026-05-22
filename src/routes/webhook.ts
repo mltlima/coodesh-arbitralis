@@ -1,6 +1,7 @@
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { WebhookPayload, WebhookResponse, webhookSchema } from '../schemas/webhook.schema.js';
 import crypto from 'node:crypto';
+import { messageQueue } from '../queue/queue.js';
 
 const webhookRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
   fastify.post<{ Body: WebhookPayload; Reply: WebhookResponse }>(
@@ -19,7 +20,8 @@ const webhookRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
         bodyLength: payload.body.length,
       });
 
-      // TODO: enqueue message (Part 3)
+      // Enqueue message for async processing
+      messageQueue.enqueue(id, payload);
 
       return reply.code(200).send({
         status: 'received',
