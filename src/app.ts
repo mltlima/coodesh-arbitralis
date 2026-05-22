@@ -1,0 +1,29 @@
+import fastify, { FastifyInstance } from 'fastify';
+import fastifySensible from '@fastify/sensible';
+import healthRoutes from './routes/health.js';
+
+export function buildApp(): FastifyInstance {
+  const app = fastify({
+    logger: {
+      level: process.env.NODE_ENV === 'test' ? 'silent' : 'info',
+      transport:
+        process.env.NODE_ENV === 'development'
+          ? {
+              target: 'pino-pretty',
+              options: {
+                translateTime: 'HH:MM:ss Z',
+                ignore: 'pid,hostname',
+              },
+            }
+          : undefined,
+    },
+  });
+
+  // Register sensible plugin for utility response helpers (like reply.badRequest())
+  app.register(fastifySensible);
+
+  // Register routes
+  app.register(healthRoutes);
+
+  return app;
+}
