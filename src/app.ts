@@ -1,6 +1,7 @@
 import fastify, { FastifyInstance } from 'fastify';
 import fastifySensible from '@fastify/sensible';
 import healthRoutes from './routes/health.js';
+import webhookRoutes from './routes/webhook.js';
 
 export function buildApp(): FastifyInstance {
   const app = fastify({
@@ -24,6 +25,7 @@ export function buildApp(): FastifyInstance {
 
   // Register routes
   app.register(healthRoutes);
+  app.register(webhookRoutes);
 
   return app;
 }
