@@ -352,6 +352,19 @@ describe('MessageQueue & Background Worker', () => {
 
       await stopWorker();
     });
+
+    it('24. should fall back to default poll interval when QUEUE_POLL_INTERVAL_MS is invalid', async () => {
+      process.env.QUEUE_POLL_INTERVAL_MS = 'invalid';
+      const llmService = new LlmSimulatorService({ minDelayMs: 1, maxDelayMs: 2, failureRate: 0 });
+
+      const stopWorker = startWorker(messageQueue, dummyLogger, llmService);
+
+      expect(dummyLogger.info).toHaveBeenCalledWith(
+        'Starting background queue worker (poll interval: 500ms)',
+      );
+
+      await stopWorker();
+    });
   });
 
   describe('Server & Endpoint Integration', () => {

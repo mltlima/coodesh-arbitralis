@@ -1,6 +1,7 @@
 import { FastifyBaseLogger } from 'fastify';
 import { MessageQueue } from './queue.js';
 import { LlmSimulatorService } from '../services/llm-simulator.service.js';
+import { safeParseInt } from '../helpers/safe-parse.js';
 
 export interface WorkerConfig {
   maxRetries: number;
@@ -14,9 +15,7 @@ export function startWorker(
   config: WorkerConfig = { maxRetries: 3, baseRetryDelayMs: 1000 },
 ): () => Promise<void> {
   const { maxRetries, baseRetryDelayMs } = config;
-  const pollIntervalMs = process.env.QUEUE_POLL_INTERVAL_MS
-    ? parseInt(process.env.QUEUE_POLL_INTERVAL_MS, 10)
-    : 500;
+  const pollIntervalMs = Math.max(1, safeParseInt(process.env.QUEUE_POLL_INTERVAL_MS, 500));
 
   logger.info(`Starting background queue worker (poll interval: ${pollIntervalMs}ms)`);
 

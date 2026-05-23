@@ -3,7 +3,7 @@
 ![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20-green)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.4-blue)
 ![Fastify](https://img.shields.io/badge/Fastify-4.x-white)
-![Vitest](https://img.shields.io/badge/Testes-57%20passando-brightgreen)
+![Vitest](https://img.shields.io/badge/Testes-58%20passando-brightgreen)
 ![Cobertura](https://img.shields.io/badge/Cobertura-92%25-yellow)
 
 ## Sobre o Projeto
@@ -11,6 +11,8 @@
 Prova de conceito (PoC) de um **receptor de webhook não-bloqueante** para o agente de negociação **Iaxi** da Arbitralis.
 
 O sistema recebe mensagens de WhatsApp via webhook, responde imediatamente ao remetente com status `200`, enfileira a mensagem em uma fila in-memory e processa de forma assíncrona em background. O processamento consiste em enviar o conteúdo a um simulador de LLM, obter a resposta e registrar o despacho de volta ao usuário por meio de log estruturado.
+
+This is a challenge by [Coodesh](https://coodesh.com/).
 
 ---
 
@@ -94,7 +96,7 @@ npm start
 ## Testes e Cobertura
 
 ```bash
-npm run test             # 57 testes unitários e de integração
+npm run test             # 58 testes unitários e de integração
 npm run test:coverage    # Relatório de cobertura (v8)
 npm run lint             # ESLint com regras TypeScript
 ```
@@ -122,6 +124,8 @@ Retorna o status do servidor e os contadores da fila.
   }
 }
 ```
+
+O campo `total` representa apenas os itens da fila principal. Mensagens movidas para DLQ são contabilizadas separadamente em `dlq`.
 
 ### `POST /webhook`
 
