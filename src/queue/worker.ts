@@ -1,9 +1,11 @@
 import { FastifyBaseLogger } from 'fastify';
 import { MessageQueue } from './queue.js';
+import { LlmSimulatorService } from '../services/llm-simulator.service.js';
 
 export function startWorker(
   queue: MessageQueue,
   logger: FastifyBaseLogger,
+  llmService: LlmSimulatorService,
 ): () => Promise<void> {
   const pollIntervalMs = process.env.QUEUE_POLL_INTERVAL_MS
     ? parseInt(process.env.QUEUE_POLL_INTERVAL_MS, 10)
@@ -37,15 +39,21 @@ export function startWorker(
     });
 
     try {
-      // Simulate asynchronous LLM processing (Part 4 integration placeholder)
-      // Standard timeout of 1000ms
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      // Process the message through the simulated LLM service
+      const llmResponse = await llmService.process(payload.body);
+
+      // Log simulating final response dispatch back to the user
+      logger.info({
+        msg: 'Response dispatched to user',
+        messageId: id,
+        direction: 'outbound',
+        from: payload.to, // Iaxi replies (from the recipient address)
+        to: payload.from, // To the sender
+        responseLength: llmResponse.text.length,
+        llmLatencyMs: llmResponse.latencyMs,
+      });
 
       queue.markCompleted(id);
-      logger.info({
-        msg: 'Message processed successfully',
-        messageId: id,
-      });
     } catch (err: unknown) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       queue.markFailed(id, errorMessage);

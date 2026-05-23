@@ -3,6 +3,7 @@ import { messageQueue, MessageQueue } from './queue.js';
 import { startWorker } from './worker.js';
 import { buildApp } from '../app.js';
 import { FastifyInstance, FastifyBaseLogger } from 'fastify';
+import { LlmSimulatorService } from '../services/llm-simulator.service.js';
 
 describe('MessageQueue & Background Worker', () => {
   describe('Queue Operations', () => {
@@ -131,23 +132,31 @@ describe('MessageQueue & Background Worker', () => {
     });
 
     it('8. should poll, process enqueued messages, and shut down gracefully', async () => {
-      const payload = { from: 'WorkerTest', to: 'B', body: 'Check background loop' };
+      const payload = { from: 'WorkerTest', to: 'B', body: 'Quero propor um acordo' };
       messageQueue.enqueue('msg-worker', payload);
 
-      // Start worker
-      const stopWorker = startWorker(messageQueue, dummyLogger);
+      // Instancia um LLM simulator super rápido e sem falhas para os testes
+      const llmService = new LlmSimulatorService({ minDelayMs: 5, maxDelayMs: 10, failureRate: 0 });
 
-      // Wait enough time for polling (50ms) + simulated async delay (currently 1000ms, but we can mock timers or just wait)
-      // Let's mock setTimeout to bypass the 1000ms delay if we want, or we can just wait 1100ms in real time.
-      // Real-time wait is simple and tests integration properly:
-      await new Promise((resolve) => setTimeout(resolve, 1100));
+      // Start worker
+      const stopWorker = startWorker(messageQueue, dummyLogger, llmService);
+
+      // Wait enough time for polling (50ms) + simulated async delay (10ms)
+      await new Promise((resolve) => setTimeout(resolve, 150));
 
       const item = messageQueue.getItem('msg-worker');
       expect(item?.status).toBe('completed');
       expect(dummyLogger.info).toHaveBeenCalledWith(expect.stringContaining('Starting background queue worker'));
+      
+      // Verifica o log estruturado do disparo da resposta de volta ao usuário
       expect(dummyLogger.info).toHaveBeenCalledWith(expect.objectContaining({
-        msg: 'Message processed successfully',
+        msg: 'Response dispatched to user',
         messageId: 'msg-worker',
+        direction: 'outbound',
+        from: 'B',
+        to: 'WorkerTest',
+        responseLength: expect.any(Number),
+        llmLatencyMs: expect.any(Number),
       }));
 
       // Clean up worker
@@ -158,27 +167,22 @@ describe('MessageQueue & Background Worker', () => {
     });
 
     it('9. should handle worker errors by flagging failure on items', async () => {
-      // To test error handling, let's temporarily mock queue.markCompleted to throw or mock something
-      // Let's create a custom MessageQueue instance for this specific scenario
       const faultyQueue = new MessageQueue();
       faultyQueue.enqueue('msg-faulty', { from: 'x', to: 'y', body: 'fail' });
 
-      // Override faultyQueue dequeue to return an item, but simulate throwing when processing if we mock setTimeout/Promise or let dequeue throw.
-      // Wait, we can mock the queue's markCompleted to throw!
-      vi.spyOn(faultyQueue, 'markCompleted').mockImplementationOnce(() => {
-        throw new Error('Database write error during simulated completion');
-      });
+      // Instancia um LLM simulator configurado para sempre falhar
+      const llmService = new LlmSimulatorService({ minDelayMs: 5, maxDelayMs: 10, failureRate: 1 });
 
-      const stopWorker = startWorker(faultyQueue, dummyLogger);
-      await new Promise((resolve) => setTimeout(resolve, 1100));
+      const stopWorker = startWorker(faultyQueue, dummyLogger, llmService);
+      await new Promise((resolve) => setTimeout(resolve, 150));
 
       const item = faultyQueue.getItem('msg-faulty');
       expect(item?.status).toBe('failed');
-      expect(item?.error).toContain('Database write error during simulated completion');
+      expect(item?.error).toContain('LLM request failed: service timeout (simulated)');
       expect(dummyLogger.error).toHaveBeenCalledWith(expect.objectContaining({
         msg: 'Message processing failed',
         messageId: 'msg-faulty',
-        error: 'Database write error during simulated completion',
+        error: 'LLM request failed: service timeout (simulated)',
       }));
 
       await stopWorker();
