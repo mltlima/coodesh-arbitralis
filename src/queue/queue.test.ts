@@ -404,5 +404,152 @@ describe('MessageQueue & Background Worker', () => {
       expect(healthData.queue.total).toBe(1);
       expect(healthData.queue.pending).toBe(1);
     });
+
+    it('19. should execute end-to-end flow: webhook -> worker processes -> completed state in health', async () => {
+      // Configurar poll interval rápido
+      process.env.QUEUE_POLL_INTERVAL_MS = '20';
+
+      const llmService = new LlmSimulatorService({ minDelayMs: 2, maxDelayMs: 5, failureRate: 0 });
+      
+      // Iniciar o worker passando explicitamente o messageQueue singleton
+      const stopWorker = startWorker(messageQueue, app.log, llmService);
+
+      // Enviar mensagem via webhook
+      const webhookRes = await app.inject({
+        method: 'POST',
+        url: '/webhook',
+        payload: {
+          from: '+5511999999999',
+          to: '+5511888888888',
+          body: 'E2E Flow Test Body',
+          messageId: 'e2e-msg-id',
+        },
+      });
+      expect(webhookRes.statusCode).toBe(200);
+
+      // Esperar worker processar
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      // Verificar que ficou completed no health check
+      const healthRes = await app.inject({ method: 'GET', url: '/health' });
+      const healthData = JSON.parse(healthRes.payload);
+      expect(healthData.queue.completed).toBe(1);
+      expect(healthData.queue.total).toBe(1);
+
+      await stopWorker();
+      delete process.env.QUEUE_POLL_INTERVAL_MS;
+    });
+
+    it('20. should reflect DLQ state in the health check response', async () => {
+      // Fila deve começar limpa
+      expect(messageQueue.getStatus().dlq).toBe(0);
+
+      // Enfileirar item
+      messageQueue.enqueue('dlq-health-msg', { from: 'A', to: 'B', body: 'PII content' });
+      
+      // Mover para DLQ manualmente
+      messageQueue.moveToDlq('dlq-health-msg', 'Manual DLQ move');
+
+      // Obter status do health check
+      const healthRes = await app.inject({ method: 'GET', url: '/health' });
+      const healthData = JSON.parse(healthRes.payload);
+      
+      expect(healthData.queue.dlq).toBe(1);
+      expect(healthData.queue.total).toBe(0); // Fora da fila principal
+    });
+
+    it('21. should process multiple webhook messages sequentially', async () => {
+      process.env.QUEUE_POLL_INTERVAL_MS = '20';
+      const llmService = new LlmSimulatorService({ minDelayMs: 2, maxDelayMs: 5, failureRate: 0 });
+      const stopWorker = startWorker(messageQueue, app.log, llmService);
+
+      // Enviar 3 mensagens pelo webhook
+      await app.inject({
+        method: 'POST',
+        url: '/webhook',
+        payload: { from: 'User1', to: 'Agent', body: 'Mensagem 1', messageId: 'seq-1' },
+      });
+      await app.inject({
+        method: 'POST',
+        url: '/webhook',
+        payload: { from: 'User2', to: 'Agent', body: 'Mensagem 2', messageId: 'seq-2' },
+      });
+      await app.inject({
+        method: 'POST',
+        url: '/webhook',
+        payload: { from: 'User3', to: 'Agent', body: 'Mensagem 3', messageId: 'seq-3' },
+      });
+
+      // Esperar tempo de processamento de todas
+      await new Promise((resolve) => setTimeout(resolve, 250));
+
+      const healthRes = await app.inject({ method: 'GET', url: '/health' });
+      const healthData = JSON.parse(healthRes.payload);
+      expect(healthData.queue.completed).toBe(3);
+
+      await stopWorker();
+      delete process.env.QUEUE_POLL_INTERVAL_MS;
+    });
+
+    it('22. should verify PII safety by ensuring message body never appears in raw logs', async () => {
+      process.env.QUEUE_POLL_INTERVAL_MS = '10';
+      const llmService = new LlmSimulatorService({ minDelayMs: 1, maxDelayMs: 2, failureRate: 0 });
+
+      // Mock de logger estruturado
+      const mockLogger = {
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+      } as unknown as FastifyBaseLogger;
+
+      const sensitiveText = 'PII_SENSITIVE_DATA_12345_SECRET_KEY';
+      messageQueue.enqueue('pii-msg', { from: 'A', to: 'B', body: sensitiveText });
+
+      const stopWorker = startWorker(messageQueue, mockLogger, llmService);
+      await new Promise((resolve) => setTimeout(resolve, 80));
+
+      await stopWorker();
+      delete process.env.QUEUE_POLL_INTERVAL_MS;
+
+      // Verificar que o item foi concluído
+      expect(messageQueue.getItem('pii-msg')?.status).toBe('completed');
+
+      const allLoggedObjects: string[] = [];
+      const collectArgs = (mockFn: unknown) => {
+        const fn = mockFn as { mock: { calls: unknown[][] } };
+        fn.mock.calls.forEach((call: unknown[]) => {
+          call.forEach((arg) => {
+            if (typeof arg === 'string') allLoggedObjects.push(arg);
+            else if (typeof arg === 'object' && arg !== null) {
+              allLoggedObjects.push(JSON.stringify(arg));
+            }
+          });
+        });
+      };
+
+      collectArgs(mockLogger.info);
+      collectArgs(mockLogger.warn);
+      collectArgs(mockLogger.error);
+
+      // Garantir que a string sensível nunca apareceu inteira ou parcial como substring nos logs do worker
+      allLoggedObjects.forEach((logContent) => {
+        expect(logContent).not.toContain(sensitiveText);
+      });
+    });
+
+    it('23. should preserve item in main queue when marked failed (not moved to DLQ yet)', () => {
+      messageQueue.enqueue('failed-preservation', { from: 'A', to: 'B', body: 'will fail' });
+      messageQueue.dequeue(); // coloca em processing
+      messageQueue.markFailed('failed-preservation', 'Some standard intermediate error');
+
+      const status = messageQueue.getStatus();
+      expect(status.failed).toBe(1);
+      expect(status.dlq).toBe(0);
+      expect(status.total).toBe(1); // ainda conta na fila principal
+
+      const item = messageQueue.getItem('failed-preservation');
+      expect(item?.status).toBe('failed');
+      expect(item?.error).toBe('Some standard intermediate error');
+    });
   });
 });

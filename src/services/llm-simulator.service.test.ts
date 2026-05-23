@@ -96,5 +96,11 @@ describe('LlmSimulatorService', () => {
 
       await expect(service.process('teste')).rejects.toThrow('LLM request failed: service timeout (simulated)');
     });
+
+    it('8. should return exact latency when minDelayMs equals maxDelayMs', async () => {
+      const service = new LlmSimulatorService({ minDelayMs: 10, maxDelayMs: 10, failureRate: 0 });
+      const response = await service.process('teste');
+      expect(response.latencyMs).toBe(10);
+    });
   });
 });

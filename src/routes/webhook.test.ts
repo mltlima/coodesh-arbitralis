@@ -148,4 +148,65 @@ describe('POST /webhook', () => {
 
     expect(response.statusCode).toBe(404);
   });
+
+  it('9. should return 200 OK for valid payload with all optional fields (timestamp + messageId)', async () => {
+    const customId = 'wamid.HBgNNTUxMTk5OTk5OTk5OQ==';
+    const payload = {
+      from: '+5511999999999',
+      to: '+5511888888888',
+      body: 'Olá, preciso resolver um conflito',
+      timestamp: new Date().toISOString(),
+      messageId: customId,
+    };
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/webhook',
+      payload,
+    });
+
+    expect(response.statusCode).toBe(200);
+
+    const body = JSON.parse(response.payload);
+    expect(body.status).toBe('received');
+    expect(body.id).toBe(customId);
+  });
+
+  it('10. should return 400 Bad Request if additional properties are present', async () => {
+    const payload = {
+      from: '+5511999999999',
+      to: '+5511888888888',
+      body: 'Olá, preciso resolver um conflito',
+      extraField: 'hack',
+    };
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/webhook',
+      payload,
+    });
+
+    expect(response.statusCode).toBe(400);
+    const body = JSON.parse(response.payload);
+    expect(body.message).toContain('body must NOT have additional properties');
+  });
+
+  it('11. should return 400 Bad Request if timestamp format is not a valid date-time', async () => {
+    const payload = {
+      from: '+5511999999999',
+      to: '+5511888888888',
+      body: 'Olá, preciso resolver um conflito',
+      timestamp: 'não-é-data',
+    };
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/webhook',
+      payload,
+    });
+
+    expect(response.statusCode).toBe(400);
+    const body = JSON.parse(response.payload);
+    expect(body.message).toContain('body/timestamp must match format "date-time"');
+  });
 });
