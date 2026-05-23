@@ -50,7 +50,15 @@ export function buildApp(): FastifyInstance {
         failureRate: safeParseFloat(process.env.LLM_FAILURE_RATE, 0.2),
       });
 
-      const stopWorker = startWorker(messageQueue, app.log, llmService);
+      const stopWorker = startWorker(
+        messageQueue,
+        app.log,
+        llmService,
+        {
+          maxRetries: safeParseInt(process.env.WORKER_MAX_RETRIES, 3),
+          baseRetryDelayMs: safeParseInt(process.env.WORKER_BASE_RETRY_DELAY_MS, 1000),
+        },
+      );
 
       // Register graceful shutdown hook to stop worker when server closes
       app.addHook('onClose', async () => {

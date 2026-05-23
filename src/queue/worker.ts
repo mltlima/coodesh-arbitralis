@@ -2,11 +2,18 @@ import { FastifyBaseLogger } from 'fastify';
 import { MessageQueue } from './queue.js';
 import { LlmSimulatorService } from '../services/llm-simulator.service.js';
 
+export interface WorkerConfig {
+  maxRetries: number;
+  baseRetryDelayMs: number;
+}
+
 export function startWorker(
   queue: MessageQueue,
   logger: FastifyBaseLogger,
   llmService: LlmSimulatorService,
+  config: WorkerConfig = { maxRetries: 3, baseRetryDelayMs: 1000 },
 ): () => Promise<void> {
+  const { maxRetries, baseRetryDelayMs } = config;
   const pollIntervalMs = process.env.QUEUE_POLL_INTERVAL_MS
     ? parseInt(process.env.QUEUE_POLL_INTERVAL_MS, 10)
     : 500;
@@ -56,12 +63,31 @@ export function startWorker(
       queue.markCompleted(id);
     } catch (err: unknown) {
       const errorMessage = err instanceof Error ? err.message : String(err);
-      queue.markFailed(id, errorMessage);
-      logger.error({
-        msg: 'Message processing failed',
-        messageId: id,
-        error: errorMessage,
-      });
+      const currentRetry = item.retryCount;
+
+      if (currentRetry < maxRetries) {
+        // Exponential backoff: baseRetryDelayMs * 2^retryCount
+        const backoffMs = baseRetryDelayMs * Math.pow(2, currentRetry);
+        queue.requeueForRetry(id, backoffMs);
+
+        logger.warn({
+          msg: 'Message processing failed, scheduling retry',
+          messageId: id,
+          error: errorMessage,
+          retryCount: currentRetry + 1,
+          maxRetries,
+          nextRetryInMs: backoffMs,
+        });
+      } else {
+        // Exhausted all retries — move to DLQ
+        queue.moveToDlq(id, errorMessage);
+        logger.error({
+          msg: 'Message moved to DLQ after exhausting retries',
+          messageId: id,
+          error: errorMessage,
+          totalAttempts: currentRetry + 1,
+        });
+      }
     } finally {
       isProcessing = false;
     }

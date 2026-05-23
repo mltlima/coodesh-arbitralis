@@ -101,6 +101,7 @@ describe('MessageQueue & Background Worker', () => {
         completed: 1,
         failed: 1,
         total: 4,
+        dlq: 0,
       });
     });
 
@@ -113,6 +114,83 @@ describe('MessageQueue & Background Worker', () => {
       expect(messageQueue.getStatus().total).toBe(0);
       expect(messageQueue.getItem('id-reset')).toBeUndefined();
     });
+
+    it('11. should initialize retryCount to 0 on enqueue', () => {
+      const payload = { from: 'A', to: 'B', body: 'x' };
+      const item = messageQueue.enqueue('msg-retry-init', payload);
+      expect(item.retryCount).toBe(0);
+      expect(item.nextRetryAt).toBeUndefined();
+    });
+
+    it('12. should requeueForRetry, incrementing retryCount and setting nextRetryAt', () => {
+      const payload = { from: 'A', to: 'B', body: 'x' };
+      messageQueue.enqueue('msg-requeue', payload);
+      messageQueue.dequeue(); // processing
+      
+      messageQueue.requeueForRetry('msg-requeue', 1000);
+      
+      const item = messageQueue.getItem('msg-requeue');
+      expect(item?.status).toBe('pending');
+      expect(item?.retryCount).toBe(1);
+      expect(item?.nextRetryAt).toBeInstanceOf(Date);
+      expect(item?.nextRetryAt!.getTime()).toBeGreaterThanOrEqual(Date.now() + 950);
+      expect(item?.processedAt).toBeUndefined();
+      expect(item?.completedAt).toBeUndefined();
+      expect(item?.error).toBeUndefined();
+    });
+
+    it('13. should skip dequeueing items whose nextRetryAt is in the future', () => {
+      const payload = { from: 'A', to: 'B', body: 'x' };
+      messageQueue.enqueue('msg-future', payload);
+      messageQueue.dequeue(); // processing
+      
+      // Requeue 10 seconds into the future
+      messageQueue.requeueForRetry('msg-future', 10000);
+      
+      // Should not be dequeued
+      const firstTry = messageQueue.dequeue();
+      expect(firstTry).toBeNull();
+      
+      // Verify nextRetryAt exists
+      const item = messageQueue.getItem('msg-future');
+      expect(item?.nextRetryAt).toBeInstanceOf(Date);
+    });
+
+    it('14. should moveToDlq, removing item from items and pushing to deadLetterItems', () => {
+      const payload = { from: 'A', to: 'B', body: 'x' };
+      messageQueue.enqueue('msg-dlq', payload);
+      
+      messageQueue.moveToDlq('msg-dlq', 'Simulated ultimate failure');
+      
+      const status = messageQueue.getStatus();
+      expect(status.dlq).toBe(1);
+      expect(status.total).toBe(0); // Exited the main queue length
+      expect(status.failed).toBe(0); // Status failed count in items is 0
+      
+      const item = messageQueue.getItem('msg-dlq');
+      expect(item).toBeDefined(); // Found because getItem checks both
+      expect(item?.status).toBe('failed');
+      expect(item?.error).toBe('Simulated ultimate failure');
+      expect(item?.completedAt).toBeInstanceOf(Date);
+      
+      const dlqItems = messageQueue.getDlqItems();
+      expect(dlqItems).toHaveLength(1);
+      expect(dlqItems[0].id).toBe('msg-dlq');
+      expect(messageQueue.getDlqStatus().total).toBe(1);
+    });
+
+    it('15. should include dlq in status, and reset it on reset()', () => {
+      const payload = { from: 'A', to: 'B', body: 'x' };
+      messageQueue.enqueue('msg-reset-dlq', payload);
+      messageQueue.moveToDlq('msg-reset-dlq', 'err');
+      
+      expect(messageQueue.getStatus().dlq).toBe(1);
+      
+      messageQueue.reset();
+      
+      expect(messageQueue.getStatus().dlq).toBe(0);
+      expect(messageQueue.getDlqItems()).toHaveLength(0);
+    });
   });
 
   describe('Worker Functionality & Graceful Shutdown', () => {
@@ -122,6 +200,7 @@ describe('MessageQueue & Background Worker', () => {
       messageQueue.reset();
       dummyLogger = {
         info: vi.fn(),
+        warn: vi.fn(),
         error: vi.fn(),
       } as unknown as FastifyBaseLogger;
       process.env.QUEUE_POLL_INTERVAL_MS = '50'; // fast polling for tests
@@ -173,17 +252,103 @@ describe('MessageQueue & Background Worker', () => {
       // Instancia um LLM simulator configurado para sempre falhar
       const llmService = new LlmSimulatorService({ minDelayMs: 5, maxDelayMs: 10, failureRate: 1 });
 
-      const stopWorker = startWorker(faultyQueue, dummyLogger, llmService);
+      const stopWorker = startWorker(faultyQueue, dummyLogger, llmService, { maxRetries: 0, baseRetryDelayMs: 1000 });
       await new Promise((resolve) => setTimeout(resolve, 150));
 
       const item = faultyQueue.getItem('msg-faulty');
       expect(item?.status).toBe('failed');
       expect(item?.error).toContain('LLM request failed: service timeout (simulated)');
       expect(dummyLogger.error).toHaveBeenCalledWith(expect.objectContaining({
-        msg: 'Message processing failed',
+        msg: 'Message moved to DLQ after exhausting retries',
         messageId: 'msg-faulty',
         error: 'LLM request failed: service timeout (simulated)',
       }));
+
+      await stopWorker();
+    });
+
+    it('16. should retry failed LLM processes using exponential backoff up to maxRetries, then move to DLQ', async () => {
+      const faultyQueue = new MessageQueue();
+      faultyQueue.enqueue('msg-retry-dlq', { from: 'x', to: 'y', body: 'fail' });
+
+      const llmService = new LlmSimulatorService({ minDelayMs: 5, maxDelayMs: 10, failureRate: 1 });
+
+      const stopWorker = startWorker(faultyQueue, dummyLogger, llmService, {
+        maxRetries: 2,
+        baseRetryDelayMs: 10,
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
+      const status = faultyQueue.getStatus();
+      expect(status.dlq).toBe(1);
+
+      expect(dummyLogger.warn).toHaveBeenCalledTimes(2);
+      expect(dummyLogger.warn).toHaveBeenCalledWith(expect.objectContaining({
+        msg: 'Message processing failed, scheduling retry',
+        messageId: 'msg-retry-dlq',
+        retryCount: 1,
+      }));
+      expect(dummyLogger.warn).toHaveBeenCalledWith(expect.objectContaining({
+        msg: 'Message processing failed, scheduling retry',
+        messageId: 'msg-retry-dlq',
+        retryCount: 2,
+      }));
+
+      expect(dummyLogger.error).toHaveBeenCalledWith(expect.objectContaining({
+        msg: 'Message moved to DLQ after exhausting retries',
+        messageId: 'msg-retry-dlq',
+        totalAttempts: 3,
+      }));
+
+      await stopWorker();
+    });
+
+    it('17. should move to DLQ directly on failure if maxRetries is 0', async () => {
+      const faultyQueue = new MessageQueue();
+      faultyQueue.enqueue('msg-direct-dlq', { from: 'x', to: 'y', body: 'fail' });
+
+      const llmService = new LlmSimulatorService({ minDelayMs: 5, maxDelayMs: 10, failureRate: 1 });
+
+      const stopWorker = startWorker(faultyQueue, dummyLogger, llmService, {
+        maxRetries: 0,
+        baseRetryDelayMs: 10,
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      const status = faultyQueue.getStatus();
+      expect(status.dlq).toBe(1);
+
+      expect(dummyLogger.warn).not.toHaveBeenCalled();
+      expect(dummyLogger.error).toHaveBeenCalledWith(expect.objectContaining({
+        msg: 'Message moved to DLQ after exhausting retries',
+        messageId: 'msg-direct-dlq',
+        totalAttempts: 1,
+      }));
+
+      await stopWorker();
+    });
+
+    it('18. should respect backoff and not poll items before nextRetryAt', async () => {
+      const faultyQueue = new MessageQueue();
+      faultyQueue.enqueue('msg-backoff-respect', { from: 'x', to: 'y', body: 'fail' });
+
+      const llmService = new LlmSimulatorService({ minDelayMs: 5, maxDelayMs: 10, failureRate: 1 });
+
+      const stopWorker = startWorker(faultyQueue, dummyLogger, llmService, {
+        maxRetries: 2,
+        baseRetryDelayMs: 10000,
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      const item = faultyQueue.getItem('msg-backoff-respect');
+      expect(item?.status).toBe('pending');
+      expect(item?.retryCount).toBe(1);
+
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(item?.retryCount).toBe(1);
 
       await stopWorker();
     });
